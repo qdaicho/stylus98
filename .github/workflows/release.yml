@@ -1,0 +1,30 @@
+name: Linux release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Install system dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y git ca-certificates python3-venv python3-gi build-essential patchelf libxcb-cursor0 libegl1 libgl1 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav gh
+      - uses: actions/checkout@v4
+      - name: Build and smoke test
+        run: |
+          python3 -m venv --system-site-packages .venv
+          .venv/bin/pip install -r requirements.txt Nuitka==4.4.3 ordered-set zstandard
+          test "$GITHUB_REF_NAME" = "v$(sed -n 's/^VERSION = "\(.*\)"/\1/p' updates.py)"
+          ./build.sh
+          QT_QPA_PLATFORM=offscreen build/stylus98-linux-x86_64 --smoke
+          cd build
+          sha256sum stylus98-linux-x86_64 > stylus98-linux-x86_64.sha256
+      - name: Publish executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes build/stylus98-linux-x86_64 build/stylus98-linux-x86_64.sha256

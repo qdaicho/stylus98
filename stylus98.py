@@ -1,0 +1,396 @@
+"""Stylus98 desktop entry point."""
+import argparse
+import sys
+
+from PySide6.QtCore import QRect, Qt, QSettings, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPalette, QPen
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout,
+    QGroupBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
+    QPushButton, QStyleFactory, QVBoxLayout, QWidget,
+)
+from serial.tools.list_ports import comports
+
+from grbl import Grbl, tap_commands
+from mirror import Mirror, iphone_attached
+from updates import UpdateChecker
+
+
+class Preview(QWidget):
+    selected = Signal(float, float)
+
+    def __init__(self):
+        super().__init__()
+        self.image = QImage()
+        self.target = None
+        self.setMinimumSize(280, 400)
+
+    def frame_rect(self):
+        size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        return QRect((self.width() - size.width()) // 2,
+                     (self.height() - size.height()) // 2, size.width(), size.height())
+
+    def set_frame(self, image):
+        if not self.image.isNull() and self.image.size() != image.size():
+            self.target = None
+        self.image = image
+        self.update()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#151515"))
+        if self.image.isNull():
+            painter.setPen(Qt.GlobalColor.white)
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Waiting for AirPlay")
+            return
+        rect = self.frame_rect()
+        painter.drawImage(rect, self.image)
+        if self.target is not None:
+            x, y = self.target
+            px, py = round(rect.x() + x * rect.width()), round(rect.y() + y * rect.height())
+            for color, width in (("#000000", 4), ("#ffff00", 2)):
+                painter.setPen(QPen(QColor(color), width))
+                painter.drawLine(px - 9, py, px + 9, py)
+                painter.drawLine(px, py - 9, px, py + 9)
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton or self.image.isNull():
+            return
+        point = event.position()
+        rect = self.frame_rect()
+        if rect.contains(point.toPoint()):
+            self.target = ((point.x() - rect.x()) / rect.width(),
+                           (point.y() - rect.y()) / rect.height())
+            self.selected.emit(*self.target)
+            self.update()
+
+
+class Window(QMainWindow):
+    def __init__(self, automatic=True):
+        super().__init__()
+        self.setWindowTitle("Stylus98")
+        self.resize(980, 790)
+        self.settings = QSettings("Stylus98", "Stylus98")
+        self.grbl = Grbl()
+        self.mirror = Mirror()
+        self.updater = UpdateChecker(self)
+        self.motion_buttons = []
+        self.phone_present = False
+        self.preview = Preview()
+        self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=400)
+        self.log.setMaximumHeight(130)
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QHBoxLayout(root)
+        left, right = QVBoxLayout(), QVBoxLayout()
+        layout.addLayout(left, 0)
+        layout.addLayout(right, 1)
+        self.make_serial(left)
+        self.make_motion(left)
+        self.make_tap(left)
+        left.addStretch()
+        mirror_controls = QHBoxLayout()
+        self.usb_label = QLabel()
+        self.receiver = self.button("Start receiver", self.toggle_receiver)
+        self.auto = QCheckBox("Start receiver when USB iPhone is present")
+        self.auto.setChecked(automatic and self.settings.value("auto_receiver", True, bool))
+        self.auto.toggled.connect(lambda checked: self.settings.setValue("auto_receiver", checked))
+        mirror_controls.addWidget(self.usb_label)
+        mirror_controls.addStretch()
+        mirror_controls.addWidget(self.receiver)
+        right.addLayout(mirror_controls)
+        right.addWidget(self.auto)
+        self.pairing = QLabel("iPhone Control Center → Screen Mirroring → Stylus98")
+        right.addWidget(self.pairing)
+        right.addWidget(self.preview, 1)
+        right.addWidget(self.log)
+        menu = self.menuBar().addMenu("Help")
+        menu.addAction("Check for updates", lambda: self.updater.check(manual=True))
+        self.updater.message.connect(self.statusBar().showMessage)
+        self.updater.available.connect(self.offer_update)
+        self.grbl.changed.connect(self.refresh)
+        self.grbl.message.connect(self.controller_message)
+        self.mirror.message.connect(self.mirror_message)
+        self.mirror.frame.connect(self.preview.set_frame)
+        self.mirror.changed.connect(self.receiver_changed)
+        self.preview.selected.connect(lambda *_: self.refresh())
+        self.ui_timer = QTimer(self, interval=500)
+        self.ui_timer.timeout.connect(self.poll)
+        self.ui_timer.start()
+        self.poll()
+        if automatic:
+            QTimer.singleShot(1500, self.updater.check)
+
+    def button(self, text, action, *, motion=False):
+        button = QPushButton(text)
+        button.clicked.connect(action)
+        if motion:
+            self.motion_buttons.append(button)
+        return button
+
+    def group(self, layout, title):
+        group = QGroupBox(title)
+        layout.addWidget(group)
+        return group
+
+    def make_serial(self, layout):
+        form = QFormLayout(self.group(layout, "GRBL controller"))
+        self.ports = QComboBox(editable=True)
+        self.scan_ports()
+        form.addRow("Port · 115200 baud", self.ports)
+        row = QHBoxLayout()
+        self.connect_button = self.button("Connect", self.toggle_serial)
+        row.addWidget(self.connect_button)
+        row.addWidget(self.button("Scan", self.scan_ports))
+        form.addRow(row)
+        self.position = QLabel()
+        self.position.setStyleSheet("background:#fff; border:1px inset #808080; padding:5px")
+        form.addRow(self.position)
+
+    def make_motion(self, layout):
+        grid = QGridLayout(self.group(layout, "Machine controls"))
+        self.home = self.button("Home ($H)", self.home_machine)
+        self.unlock = self.button("Unlock alarm", lambda: self.grbl.alarm_command("$X"))
+        self.hold = self.button("Feed hold / cancel jog", self.hold_motion)
+        self.hold.setStyleSheet("color:#820000;font-weight:bold")
+        grid.addWidget(self.home, 0, 0)
+        grid.addWidget(self.unlock, 0, 1)
+        grid.addWidget(self.button("Read settings", self.read_settings), 0, 2)
+        grid.addWidget(self.hold, 1, 0, 1, 2)
+        self.resume = self.button("Resume", self.resume_motion)
+        grid.addWidget(self.resume, 1, 2)
+        self.step = QComboBox()
+        self.step.addItems(["0.1", "1", "5", "10"])
+        self.step.setCurrentText("1")
+        grid.addWidget(QLabel("Jog step (mm)"), 2, 0)
+        grid.addWidget(self.step, 2, 1, 1, 2)
+        for axis, direction, row, column in (
+            ("Y", 1, 3, 1), ("X", -1, 4, 0), ("X", 1, 4, 2),
+            ("Y", -1, 5, 1), ("Z", 1, 3, 2), ("Z", -1, 5, 2),
+        ):
+            label = axis + ("+" if direction > 0 else "−")
+            grid.addWidget(self.button(label, lambda _, a=axis, d=direction: self.jog(a, d),
+                                       motion=True), row, column)
+        for column, axes in enumerate(("XY", "Z", "XYZ")):
+            grid.addWidget(self.button("Zero " + axes, lambda _, a=axes: self.zero(a),
+                                       motion=True), 6, column)
+        grid.addWidget(self.button("Enable homing…", self.enable_homing), 7, 0, 1, 3)
+
+    def make_tap(self, layout):
+        form = QFormLayout(self.group(layout, "Phone calibration · G54"))
+        self.width_mm = self.number("width", 66.59, 10, 200)
+        self.height_mm = self.number("height", 144.78, 20, 250)
+        self.lift = self.number("lift", 2, 0.5, 10)
+        form.addRow("Screen width (mm)", self.width_mm)
+        form.addRow("Screen height (mm)", self.height_mm)
+        form.addRow("Lift above glass (mm)", self.lift)
+        hint = QLabel("XY zero at bottom-left, +X right, +Y up.\nZ zero at touch, +Z away from glass.")
+        form.addRow(hint)
+        self.arm = QCheckBox("Phone secured, path clear, calibration verified")
+        self.arm.toggled.connect(lambda _: self.refresh())
+        form.addRow(self.arm)
+        self.target_label = QLabel("Click the mirrored image to select a target.")
+        form.addRow(self.target_label)
+        self.tap = self.button("Tap selected point", self.tap_target)
+        form.addRow(self.tap)
+        for name, field in (("width", self.width_mm), ("height", self.height_mm), ("lift", self.lift)):
+            field.valueChanged.connect(lambda value, key=name: self.calibration_changed(key, value))
+
+    def number(self, key, default, low, high):
+        field = QDoubleSpinBox(decimals=2, minimum=low, maximum=high)
+        field.setValue(self.settings.value(key, default, float))
+        return field
+
+    def calibration_changed(self, name, value):
+        self.settings.setValue(name, value)
+        self.arm.setChecked(False)
+        self.refresh()
+
+    def scan_ports(self):
+        selected = self.ports.currentText() or self.settings.value("port", "/dev/ttyUSB0", str)
+        self.ports.clear()
+        self.ports.addItems(sorted(port.device for port in comports()))
+        self.ports.setCurrentText(selected)
+
+    def toggle_serial(self):
+        self.arm.setChecked(False)
+        if self.grbl.port:
+            self.grbl.close()
+        else:
+            path = self.ports.currentText().strip()
+            self.grbl.open(path)
+            if self.grbl.port:
+                self.settings.setValue("port", path)
+
+    def controller_message(self, text):
+        if text.startswith(("ALARM:", "error:", "Grbl", "Controller response timed out")):
+            self.arm.setChecked(False)
+        self.log.appendPlainText(text)
+
+    def mirror_message(self, text):
+        self.log.appendPlainText(text)
+        if "pin" in text.lower() and any(char.isdigit() for char in text):
+            self.pairing.setText(text)
+
+    def toggle_receiver(self):
+        if self.mirror.running:
+            self.mirror.stop()
+        else:
+            self.mirror.start()
+
+    def receiver_changed(self):
+        self.receiver.setText("Stop receiver" if self.mirror.running else "Start receiver")
+        if not self.mirror.running:
+            self.arm.setChecked(False)
+            self.pairing.setText("iPhone Control Center → Screen Mirroring → Stylus98")
+            self.preview.target = None
+            self.preview.set_frame(QImage())
+        self.refresh()
+
+    def poll(self):
+        present = iphone_attached()
+        if present and not self.phone_present and self.auto.isChecked():
+            self.mirror.start()
+        self.phone_present = present
+        self.usb_label.setText("iPhone on USB" if present else "iPhone USB disconnected")
+        if not self.mirror.live:
+            self.arm.setChecked(False)
+            if not self.preview.image.isNull():
+                self.preview.target = None
+                self.preview.set_frame(QImage())
+        self.refresh()
+
+    def target_mm(self):
+        if self.preview.target is None:
+            return None
+        x, y = self.preview.target
+        return x * self.width_mm.value(), (1 - y) * self.height_mm.value()
+
+    def portrait_matches(self):
+        image = self.preview.image
+        if image.isNull():
+            return False
+        expected = self.width_mm.value() / self.height_mm.value()
+        return abs(image.width() / image.height() / expected - 1) < 0.08
+
+    def refresh(self):
+        if not hasattr(self, "tap"):
+            return
+        g = self.grbl
+        self.connect_button.setText("Disconnect" if g.port else "Connect")
+        self.ports.setEnabled(not g.port)
+        for button in self.motion_buttons:
+            button.setEnabled(g.idle)
+        self.home.setEnabled(g.idle or g.state == "Alarm" and not g.pending)
+        self.unlock.setEnabled(g.state == "Alarm" and not g.pending)
+        self.hold.setEnabled(bool(g.port))
+        self.resume.setEnabled(bool(g.port and g.state == "Hold" and not g.pending))
+        rows = [g.state or ("Waiting for GRBL" if g.port else "Disconnected")]
+        for label, pos in (("Work", g.work), ("Machine", g.machine)):
+            values = "   ".join(f"{axis} {value:.3f}" for axis, value in zip("XYZ", pos)) if pos else "—"
+            rows.append(f"{label}  {values}")
+        self.position.setText("\n".join(rows))
+        target = self.target_mm()
+        self.target_label.setText(f"Target  X {target[0]:.2f}   Y {target[1]:.2f} mm"
+                                  if target else "Click the mirrored image to select a target.")
+        self.tap.setEnabled(bool(g.idle and g.work is not None and self.mirror.live
+                                 and self.arm.isChecked() and self.portrait_matches() and target and
+                                 0 < target[0] < self.width_mm.value() and
+                                 0 < target[1] < self.height_mm.value()))
+
+    def jog(self, axis, direction):
+        step = direction * float(self.step.currentText())
+        self.grbl.run(f"$J=G91 G21 {axis}{step:.3f} F{120 if axis == 'Z' else 300}")
+
+    def zero(self, axes):
+        self.arm.setChecked(False)
+        coordinates = " ".join(axis + "0" for axis in axes)
+        self.grbl.run(f"G21 G90 G54 G10 L20 P1 {coordinates}", "$#")
+
+    def read_settings(self):
+        if self.grbl.state == "Alarm":
+            self.grbl.alarm_command("$$")
+        else:
+            self.grbl.run("$$", "$I")
+
+    def enable_homing(self):
+        if not (self.grbl.idle or self.grbl.state == "Alarm"):
+            return
+        if QMessageBox.question(self, "Enable homing",
+            "Are working X, Y and Z homing switches installed and is homing configured? "
+            "This writes $22=1 to the controller.") == QMessageBox.StandardButton.Yes:
+            if self.grbl.state == "Alarm":
+                self.grbl.alarm_command("$22=1")
+            else:
+                self.grbl.run("$22=1", "$$")
+
+    def home_machine(self):
+        if QMessageBox.question(self, "Home machine",
+            "Clear the machine and remove the phone from the moving area. "
+            "Home using installed and configured limit switches?") != QMessageBox.StandardButton.Yes:
+            return
+        self.arm.setChecked(False)
+        if self.grbl.state == "Alarm":
+            self.grbl.alarm_command("$H")
+        else:
+            self.grbl.run("$H")
+
+    def hold_motion(self):
+        self.arm.setChecked(False)
+        self.grbl.hold()
+
+    def resume_motion(self):
+        if self.grbl.port and self.grbl.state == "Hold":
+            self.grbl.send(b"~")
+
+    def tap_target(self):
+        if not self.tap.isEnabled():
+            return
+        target = self.target_mm()
+        if target is not None:
+            self.grbl.run(*tap_commands(*target, self.width_mm.value(),
+                                        self.height_mm.value(), self.lift.value()))
+
+    def offer_update(self, version, url, asset):
+        if self.updater.can_install(asset):
+            if QMessageBox.question(self, "Stylus98 update",
+                f"Version {version} is available. Download and install it for the next launch?"
+            ) == QMessageBox.StandardButton.Yes:
+                self.updater.install(asset)
+            return
+        if QMessageBox.question(self, "Stylus98 update",
+            f"Version {version} is available. Open the GitHub release to download it?"
+        ) == QMessageBox.StandardButton.Yes:
+            QDesktopServices.openUrl(QUrl(url))
+
+    def closeEvent(self, event):
+        if self.grbl.port and not self.grbl.idle:
+            self.grbl.hold()
+        self.grbl.close()
+        self.mirror.stop()
+        event.accept()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--no-auto", action="store_true", help="Skip automatic receiver and update startup")
+    parser.add_argument("--smoke", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    app = QApplication(sys.argv[:1])
+    app.setStyle(QStyleFactory.create("Windows"))
+    palette = QPalette()
+    palette.setColor(QPalette.ColorRole.Window, QColor("#c0c0c0"))
+    palette.setColor(QPalette.ColorRole.Button, QColor("#c0c0c0"))
+    palette.setColor(QPalette.ColorRole.Base, QColor("#ffffff"))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor("#000080"))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+    app.setPalette(palette)
+    window = Window(automatic=not (args.no_auto or args.smoke))
+    window.show()
+    if args.smoke:
+        QTimer.singleShot(500, window.close)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
