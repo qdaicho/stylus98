@@ -38,7 +38,7 @@ The app provides individual target selection and taps. `tap_commands()` and the 
 
 ## Develop and build
 
-Install the runtime dependencies above plus `python3-gi python3-venv build-essential patchelf`. Use the distribution Python for its GStreamer bindings.
+Install the runtime dependencies above plus `python3-gi python3-venv python3-dev build-essential patchelf`. Use the distribution Python for its GStreamer bindings.
 
 ```bash
 /usr/bin/python3 -m venv --system-site-packages .venv
