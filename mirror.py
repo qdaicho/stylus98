@@ -56,8 +56,8 @@ class Mirror(QObject):
     def start(self):
         if self.running:
             return
-        if not shutil.which("uxplay"):
-            self.message.emit("UxPlay was not found.")
+        if not shutil.which("uxplay") or not shutil.which("stdbuf"):
+            self.message.emit("The receiver needs UxPlay and stdbuf.")
             return
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
             listener.bind(("127.0.0.1", 0))
@@ -76,7 +76,8 @@ class Mirror(QObject):
             self.cleanup()
             self.message.emit(f"Video pipeline failed: {exc}")
             return
-        self.process.start("uxplay", [
+        self.process.start("stdbuf", [
+            "-oL", "-eL", "uxplay",
             "-n", "Stylus98", "-nh", "-m", "-pin", "-as", "0",
             "-vrtp", f"pt=96 config-interval=1 ! udpsink host=127.0.0.1 port={port} sync=false"
         ])
@@ -85,9 +86,10 @@ class Mirror(QObject):
         self.changed.emit()
 
     def read_log(self):
-        for line in bytes(self.process.readAllStandardOutput()).decode(errors="replace").splitlines():
-            if line.strip():
-                self.message.emit(line.strip())
+        while self.process.canReadLine():
+            line = bytes(self.process.readLine()).decode(errors="replace").strip()
+            if line:
+                self.message.emit(line)
 
     def process_error(self, _error):
         if not self.stopping:

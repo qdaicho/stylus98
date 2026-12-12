@@ -1,5 +1,6 @@
 """Stylus98 desktop entry point."""
 import argparse
+import re
 import sys
 
 from PySide6.QtCore import QRect, Qt, QSettings, QTimer, QUrl, Signal
@@ -229,8 +230,9 @@ class Window(QMainWindow):
 
     def mirror_message(self, text):
         self.log.appendPlainText(text)
-        if "pin" in text.lower() and any(char.isdigit() for char in text):
-            self.pairing.setText(text)
+        pin = re.search(r'ENTER PIN\s*=\s*"([0-9]{4})"', text, re.IGNORECASE)
+        if pin:
+            self.pairing.setText(f'Enter this AirPlay PIN on your iPhone: {pin[1]}')
 
     def toggle_receiver(self):
         if self.mirror.running:
