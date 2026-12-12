@@ -24,6 +24,7 @@ class Preview(QWidget):
         super().__init__()
         self.image = QImage()
         self.target = None
+        self.waiting_text = "Receiver stopped"
         self.setMinimumSize(280, 400)
 
     def frame_rect(self):
@@ -42,7 +43,7 @@ class Preview(QWidget):
         painter.fillRect(self.rect(), QColor("#151515"))
         if self.image.isNull():
             painter.setPen(Qt.GlobalColor.white)
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Waiting for AirPlay")
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.waiting_text)
             return
         rect = self.frame_rect()
         painter.drawImage(rect, self.image)
@@ -112,6 +113,8 @@ class Window(QMainWindow):
         self.pairing = QLabel("iPhone Control Center → Screen Mirroring → Stylus98")
         self.pairing.setWordWrap(True)
         right.addWidget(self.pairing)
+        self.video_status = QLabel()
+        right.addWidget(self.video_status)
         right.addWidget(self.preview, 1)
         right.addWidget(self.log)
         menu = self.menuBar().addMenu("Help")
@@ -123,6 +126,7 @@ class Window(QMainWindow):
         self.mirror.message.connect(self.mirror_message)
         self.mirror.frame.connect(self.preview.set_frame)
         self.mirror.changed.connect(self.receiver_changed)
+        self.mirror.stream_started.connect(self.reset_preview)
         self.preview.selected.connect(lambda *_: self.refresh())
         self.ui_timer = QTimer(self, interval=500)
         self.ui_timer.timeout.connect(self.poll)
@@ -255,9 +259,13 @@ class Window(QMainWindow):
         if not self.mirror.running:
             self.arm.setChecked(False)
             self.pairing.setText("iPhone Control Center → Screen Mirroring → Stylus98")
-            self.preview.target = None
-            self.preview.set_frame(QImage())
+            self.reset_preview()
         self.refresh()
+
+    def reset_preview(self):
+        self.arm.setChecked(False)
+        self.preview.target = None
+        self.preview.set_frame(QImage())
 
     def poll(self):
         present = iphone_attached()
@@ -267,9 +275,23 @@ class Window(QMainWindow):
         self.usb_label.setText("iPhone on USB" if present else "iPhone USB disconnected")
         if not self.mirror.live:
             self.arm.setChecked(False)
-            if not self.preview.image.isNull():
+            if self.preview.target is not None:
                 self.preview.target = None
-                self.preview.set_frame(QImage())
+                self.preview.update()
+        if self.preview.image.isNull():
+            self.video_status.setText("")
+        elif self.mirror.live:
+            self.video_status.setText("Live iPhone preview")
+        else:
+            self.video_status.setText("Last received frame · taps paused until video resumes")
+        if not self.mirror.running:
+            self.preview.waiting_text = "Receiver stopped"
+        elif self.mirror.streaming:
+            self.preview.waiting_text = "AirPlay connected · waiting for first video frame"
+        else:
+            self.preview.waiting_text = "Select Stylus98 in iPhone Screen Mirroring"
+        if self.preview.image.isNull():
+            self.preview.update()
         self.refresh()
 
     def target_mm(self):

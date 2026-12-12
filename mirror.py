@@ -31,9 +31,11 @@ class Mirror(QObject):
     frame = Signal(QImage)
     message = Signal(str)
     changed = Signal()
+    stream_started = Signal()
 
-    def __init__(self):
+    def __init__(self, receiver_name="Stylus98"):
         super().__init__()
+        self.receiver_name = receiver_name
         self.process = QProcess(self)
         self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.process.readyReadStandardOutput.connect(self.read_log)
@@ -41,6 +43,7 @@ class Mirror(QObject):
         self.process.errorOccurred.connect(self.process_error)
         self.pipeline = None
         self.last_frame = 0
+        self.streaming = False
         self.stopping = False
         self.timer = QTimer(self, interval=33)
         self.timer.timeout.connect(self.poll_frame)
@@ -66,8 +69,9 @@ class Mirror(QObject):
             self.pipeline = Gst.parse_launch(
                 f'udpsrc address=127.0.0.1 port={port} '
                 'caps="application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000" '
-                '! rtpjitterbuffer latency=70 drop-on-latency=true ! rtph264depay ! '
-                'h264parse ! avdec_h264 ! videoconvert ! video/x-raw,format=RGB ! '
+                '! rtph264depay ! '
+                'video/x-h264,alignment=au ! h264parse ! avdec_h264 max-threads=2 thread-type=slice ! '
+                'videoconvert ! video/x-raw,format=RGB ! '
                 'appsink name=preview max-buffers=1 drop=true sync=false'
             )
             self.sink = self.pipeline.get_by_name("preview")
@@ -78,16 +82,20 @@ class Mirror(QObject):
             return
         self.process.start("stdbuf", [
             "-oL", "-eL", "uxplay",
-            "-n", "Stylus98", "-nh", "-m", "-pin", "-as", "0",
+            "-n", self.receiver_name, "-nh", "-m", "-pin", "-as", "0",
             "-vrtp", f"pt=96 config-interval=1 ! udpsink host=127.0.0.1 port={port} sync=false"
         ])
         self.timer.start()
-        self.message.emit("On iPhone, choose Stylus98 in Control Center → Screen Mirroring.")
+        self.message.emit(f"On iPhone, choose {self.receiver_name} in Control Center → Screen Mirroring.")
         self.changed.emit()
 
     def read_log(self):
         while self.process.canReadLine():
             line = bytes(self.process.readLine()).decode(errors="replace").strip()
+            if "starting mirroring" in line.lower():
+                self.streaming = True
+                self.last_frame = 0
+                self.stream_started.emit()
             if line:
                 self.message.emit(line)
 
@@ -114,8 +122,11 @@ class Mirror(QObject):
             try:
                 image = QImage(mapped.data, info.width, info.height, info.stride[0],
                                QImage.Format.Format_RGB888).copy()
-                self.last_frame = monotonic()
-                self.frame.emit(image)
+                if not image.isNull():
+                    if not self.last_frame:
+                        self.message.emit(f"Preview received {image.width()} × {image.height()} video.")
+                    self.last_frame = monotonic()
+                    self.frame.emit(image)
             finally:
                 buffer.unmap(mapped)
 
@@ -125,6 +136,7 @@ class Mirror(QObject):
             self.pipeline.set_state(Gst.State.NULL)
             self.pipeline = None
         self.last_frame = 0
+        self.streaming = False
         self.changed.emit()
 
     def stop(self):
