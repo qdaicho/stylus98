@@ -32,7 +32,7 @@ Stylus98 checks GitHub Releases on startup and from **Help → Check for updates
 
 Secure the phone, align it in portrait with +X to the right and +Y toward the top, and use a compliant capacitive stylus with the spindle off. Set G54 XY zero at the intersection of the lower and left **active display** edges. Set Z zero where the tip just touches the glass and confirm +Z lifts. Ensure the phone is flat, the axes have travel and the entire path is clear. Enter the active screen dimensions rather than the case dimensions. The initial values estimate the iPhone 16 Pro's active rectangle from Apple's reported resolution and pixel density.
 
-Click a point in the live preview. Verify the indicated XY target and arm the calibration checkbox, then click **Tap selected point**. The app lifts the stylus, moves to the target, lowers to Z zero, briefly dwells, then retracts. Test with a soft setup first. The router cannot sense stylus pressure. **Feed hold / cancel jog** is a controller command. Use the machine's physical stop or power cutoff if needed.
+Click a point in the live preview. Verify the indicated XY target and arm the calibration checkbox after zeroing, then click **Tap selected point**. The app lifts the stylus, moves to the target, lowers to Z zero, briefly dwells, then retracts. Test with a soft setup first. If the preview has stopped receiving frames, verify the target on the phone before confirming the tap. The router cannot sense stylus pressure. **Feed hold / cancel jog** is a controller command. Use the machine's physical stop or power cutoff if needed.
 
 The app provides individual target selection and taps. `tap_commands()` and the GRBL transport are the starting points for later automation.
 

@@ -208,6 +208,9 @@ class Window(QMainWindow):
         form.addRow(self.target_label)
         self.tap = self.button("Tap selected point", self.tap_target)
         form.addRow(self.tap)
+        self.tap_status = QLabel(wordWrap=True)
+        self.tap_status.setMaximumWidth(350)
+        form.addRow(self.tap_status)
         for name, field in (("width", self.width_mm), ("height", self.height_mm), ("lift", self.lift)):
             field.valueChanged.connect(lambda value, key=name: self.calibration_changed(key, value))
 
@@ -273,17 +276,12 @@ class Window(QMainWindow):
             self.mirror.start()
         self.phone_present = present
         self.usb_label.setText("iPhone on USB" if present else "iPhone USB disconnected")
-        if not self.mirror.live:
-            self.arm.setChecked(False)
-            if self.preview.target is not None:
-                self.preview.target = None
-                self.preview.update()
         if self.preview.image.isNull():
             self.video_status.setText("")
         elif self.mirror.live:
             self.video_status.setText("Live iPhone preview")
         else:
-            self.video_status.setText("Last received frame · taps paused until video resumes")
+            self.video_status.setText("Last received frame · confirm before tapping")
         if not self.mirror.running:
             self.preview.waiting_text = "Receiver stopped"
         elif self.mirror.streaming:
@@ -327,10 +325,28 @@ class Window(QMainWindow):
         target = self.target_mm()
         self.target_label.setText(f"Target  X {target[0]:.2f}   Y {target[1]:.2f} mm"
                                   if target else "Click the mirrored image to select a target.")
-        self.tap.setEnabled(bool(g.idle and g.work is not None and self.mirror.live
-                                 and self.arm.isChecked() and self.portrait_matches() and target and
-                                 0 < target[0] < self.width_mm.value() and
-                                 0 < target[1] < self.height_mm.value()))
+        reason = self.tap_blocker(target)
+        self.tap.setEnabled(not reason)
+        self.tap_status.setText(reason or ("Ready to tap." if self.mirror.live
+                                          else "Confirm the target on the phone before tapping."))
+
+    def tap_blocker(self, target):
+        if not self.grbl.port:
+            return "Connect the GRBL controller."
+        if not self.grbl.idle:
+            return "Wait for the controller to report Idle."
+        if self.grbl.work is None:
+            return "Waiting for work coordinates after zeroing."
+        if not self.mirror.running or self.preview.image.isNull():
+            return "Start mirroring and wait for a video frame."
+        if not self.portrait_matches():
+            return "Match the portrait video to the calibrated screen dimensions."
+        if not target or not (0 < target[0] < self.width_mm.value()
+                              and 0 < target[1] < self.height_mm.value()):
+            return "Select a point inside the iPhone preview."
+        if not self.arm.isChecked():
+            return "Verify the phone and check the calibration box after zeroing."
+        return ""
 
     def jog(self, axis, direction):
         step = direction * float(self.step.currentText())
@@ -378,10 +394,22 @@ class Window(QMainWindow):
             self.grbl.send(b"~")
 
     def tap_target(self):
-        if not self.tap.isEnabled():
-            return
         target = self.target_mm()
-        if target is not None:
+        if self.tap_blocker(target):
+            return
+        if not self.mirror.live:
+            self.preview.setEnabled(False)
+            try:
+                answer = QMessageBox.question(
+                    self, "Confirm last video frame",
+                    "The preview has no recent frame. Verify on the physical iPhone that "
+                    "the selected point still shows the intended target. Tap that point?"
+                )
+            finally:
+                self.preview.setEnabled(True)
+            if answer != QMessageBox.StandardButton.Yes or target != self.target_mm():
+                return
+        if not self.tap_blocker(target):
             self.grbl.run(*tap_commands(*target, self.width_mm.value(),
                                         self.height_mm.value(), self.lift.value()))
 
