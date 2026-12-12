@@ -19,7 +19,7 @@ chmod +x stylus98-linux-x86_64
 ./stylus98-linux-x86_64
 ```
 
-Stylus98 checks GitHub Releases on startup and from **Help → Check for updates**. Where the portable executable is writable, it can install a newer release after checking the asset size and SHA-256 digest supplied by GitHub. The new build starts on the next launch. Source installs and read-only executable locations use the release page instead.
+Stylus98 checks GitHub Releases on startup and from **Help → Check for updates**. Where the portable executable is writable, it can install a newer release after checking the asset size and SHA-256 digest supplied by GitHub. Accept the update to download, install, and restart from the app. If the CNC is busy, wait for it to report Idle and use **Help → Restart to finish update**. In-app installation requires the compiled executable in a writable directory.
 
 ## Connect
 

@@ -3,8 +3,8 @@ import argparse
 import re
 import sys
 
-from PySide6.QtCore import QRect, QRectF, Qt, QSettings, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter, QPalette, QPen
+from PySide6.QtCore import QRect, QRectF, Qt, QSettings, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout,
     QGroupBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -14,7 +14,7 @@ from serial.tools.list_ports import comports
 
 from grbl import Grbl, tap_commands
 from mirror import Mirror, iphone_attached
-from updates import UpdateChecker
+from updates import UpdateChecker, launch_updated_app
 
 
 class Preview(QWidget):
@@ -91,6 +91,7 @@ class Window(QMainWindow):
         self.grbl = Grbl()
         self.mirror = Mirror()
         self.updater = UpdateChecker(self)
+        self.restart_file = None
         self.motion_buttons = []
         self.phone_present = False
         self.preview = Preview()
@@ -133,9 +134,13 @@ class Window(QMainWindow):
         right.addWidget(self.preview, 1)
         right.addWidget(self.log)
         menu = self.menuBar().addMenu("Help")
-        menu.addAction("Check for updates", lambda: self.updater.check(manual=True))
+        self.check_update = menu.addAction("Check for updates",
+                                           lambda: self.updater.check(manual=True))
+        self.restart_update = menu.addAction("Restart to finish update", self.restart_after_update)
+        self.restart_update.setEnabled(False)
         self.updater.message.connect(self.statusBar().showMessage)
         self.updater.available.connect(self.offer_update)
+        self.updater.installed.connect(self.update_installed)
         self.grbl.changed.connect(self.refresh)
         self.grbl.message.connect(self.controller_message)
         self.mirror.message.connect(self.mirror_message)
@@ -334,6 +339,7 @@ class Window(QMainWindow):
         if not hasattr(self, "tap"):
             return
         g = self.grbl
+        self.restart_update.setEnabled(bool(self.restart_file and (not g.port or g.idle)))
         self.connect_button.setText("Disconnect" if g.port else "Connect")
         self.ports.setEnabled(not g.port)
         for button in self.motion_buttons:
@@ -440,17 +446,39 @@ class Window(QMainWindow):
                                         self.height_mm.value(), self.lift.value(),
                                         self.xy_feed.value(), self.z_feed.value()))
 
-    def offer_update(self, version, url, asset):
-        if self.updater.can_install(asset):
-            if QMessageBox.question(self, "Stylus98 update",
-                f"Version {version} is available. Download and install it for the next launch?"
-            ) == QMessageBox.StandardButton.Yes:
-                self.updater.install(asset)
+    def offer_update(self, version, asset):
+        if self.restart_file:
             return
-        if QMessageBox.question(self, "Stylus98 update",
-            f"Version {version} is available. Open the GitHub release to download it?"
+        if not self.updater.can_install(asset):
+            self.statusBar().showMessage(
+                f"Version {version} is available. Run the compiled app from a writable location "
+                "to install it in-app.", 12000)
+            return
+        if QMessageBox.question(
+            self, "Stylus98 update",
+            f"Download and install {version}? Stylus98 will restart if the controller is idle."
         ) == QMessageBox.StandardButton.Yes:
-            QDesktopServices.openUrl(QUrl(url))
+            self.updater.install(asset)
+
+    def update_installed(self, path):
+        self.restart_file = path
+        self.check_update.setEnabled(False)
+        self.refresh()
+        if self.grbl.port and not self.grbl.idle:
+            self.statusBar().showMessage(
+                "Update installed. When the CNC is idle, choose Help → Restart to finish update.")
+        else:
+            self.restart_after_update()
+
+    def restart_after_update(self):
+        if not self.restart_file or self.grbl.port and not self.grbl.idle:
+            return
+        self.grbl.close()
+        self.mirror.stop()
+        if launch_updated_app(self.restart_file):
+            self.close()
+        else:
+            self.statusBar().showMessage("Could not restart. Use Help → Restart to try again.")
 
     def closeEvent(self, event):
         if self.grbl.port and not self.grbl.idle:

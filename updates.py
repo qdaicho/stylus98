@@ -7,10 +7,12 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QIODevice, QObject, QSaveFile, QUrl, Signal
+from PySide6.QtCore import (
+    QIODevice, QObject, QProcess, QProcessEnvironment, QSaveFile, QUrl, Signal,
+)
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 REPOSITORY = "qdaicho/stylus98"
 ASSET = "stylus98-linux-x86_64"
 
@@ -28,7 +30,8 @@ def github_url(url, prefix):
 
 
 class UpdateChecker(QObject):
-    available = Signal(str, str, dict)
+    available = Signal(str, dict)
+    installed = Signal(str)
     message = Signal(str)
 
     def __init__(self, parent=None):
@@ -59,7 +62,7 @@ class UpdateChecker(QObject):
             url = release["html_url"]
             if github_url(url, "tag/") and version_parts(tag) > version_parts(VERSION):
                 asset = next((a for a in release.get("assets", []) if a.get("name") == ASSET), {})
-                self.available.emit(tag, url, asset)
+                self.available.emit(tag, asset)
             elif manual:
                 self.message.emit(f"Stylus98 {VERSION} is up to date.")
         except (KeyError, TypeError, ValueError):
@@ -120,11 +123,44 @@ class UpdateChecker(QObject):
                 output.cancelWriting()
                 self.message.emit("Update failed verification. The current app is intact.")
             elif output.commit():
-                self.message.emit("Update installed. Close and reopen Stylus98 to use it.")
+                self.installed.emit(str(path))
             else:
                 self.message.emit("Could not install update: " + output.errorString())
             reply.deleteLater()
 
         reply.readyRead.connect(read)
+        reply.downloadProgress.connect(
+            lambda received, total: self.message.emit(
+                f"Downloading update… {min(100, received * 100 // total)}%"
+            ) if total > 0 else None
+        )
         reply.finished.connect(done)
         self.message.emit("Downloading update from GitHub Releases…")
+
+
+def launch_updated_app(path):
+    """Start a fresh onefile bootstrap without the old extraction environment."""
+    env = QProcessEnvironment.systemEnvironment()
+    extraction = env.value("NUITKA_ONEFILE_DIRECTORY")
+    for key in env.keys():
+        if key.startswith("NUITKA_ONEFILE_") or key == "NUITKA_ORIGINAL_ARGV0":
+            env.remove(key)
+    if extraction:
+        # Nuitka adds its temporary directory to paths needed by the current process.
+        # The new bootstrap will add its own after unpacking the replacement.
+        old_root = Path(extraction).resolve()
+        for key in ("LD_LIBRARY_PATH", "GI_TYPELIB_PATH", "QT_PLUGIN_PATH", "GST_PLUGIN_PATH"):
+            if not env.contains(key):
+                continue
+            retained = [
+                entry for entry in env.value(key).split(os.pathsep)
+                if entry and not Path(entry).resolve().is_relative_to(old_root)
+            ]
+            if retained:
+                env.insert(key, os.pathsep.join(retained))
+            else:
+                env.remove(key)
+    launcher = QProcess()
+    launcher.setProgram(path)
+    launcher.setProcessEnvironment(env)
+    return launcher.startDetached()
