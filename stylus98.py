@@ -3,7 +3,7 @@ import argparse
 import re
 import sys
 
-from PySide6.QtCore import QRect, Qt, QSettings, QTimer, QUrl, Signal
+from PySide6.QtCore import QRect, QRectF, Qt, QSettings, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout,
@@ -19,6 +19,8 @@ from updates import UpdateChecker
 
 class Preview(QWidget):
     selected = Signal(float, float)
+    GUTTER = 16
+    EDGE_SNAP = 8
 
     def __init__(self):
         super().__init__()
@@ -28,7 +30,8 @@ class Preview(QWidget):
         self.setMinimumSize(280, 400)
 
     def frame_rect(self):
-        size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        available = self.rect().adjusted(self.GUTTER, self.GUTTER, -self.GUTTER, -self.GUTTER)
+        size = self.image.size().scaled(available.size(), Qt.AspectRatioMode.KeepAspectRatio)
         return QRect((self.width() - size.width()) // 2,
                      (self.height() - size.height()) // 2, size.width(), size.height())
 
@@ -47,6 +50,8 @@ class Preview(QWidget):
             return
         rect = self.frame_rect()
         painter.drawImage(rect, self.image)
+        painter.setPen(QColor("#727272"))
+        painter.drawRect(rect.adjusted(-1, -1, 0, 0))
         if self.target is not None:
             x, y = self.target
             px, py = round(rect.x() + x * rect.width()), round(rect.y() + y * rect.height())
@@ -58,13 +63,23 @@ class Preview(QWidget):
     def mousePressEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton or self.image.isNull():
             return
-        point = event.position()
-        rect = self.frame_rect()
-        if rect.contains(point.toPoint()):
-            self.target = ((point.x() - rect.x()) / rect.width(),
-                           (point.y() - rect.y()) / rect.height())
-            self.selected.emit(*self.target)
+        target = self.target_at(event.position())
+        if target is not None:
+            self.target = target
+            self.selected.emit(*target)
             self.update()
+
+    def target_at(self, point):
+        rect = QRectF(self.frame_rect())
+        snap = self.EDGE_SNAP
+        if rect.isEmpty() or not rect.adjusted(-snap, -snap, snap, snap).contains(point):
+            return None
+        x = (point.x() - rect.x()) / rect.width()
+        y = (point.y() - rect.y()) / rect.height()
+        x_inset = 0.5 / self.image.width()
+        y_inset = 0.5 / self.image.height()
+        return (max(x_inset, min(1 - x_inset, x)),
+                max(y_inset, min(1 - y_inset, y)))
 
 
 class Window(QMainWindow):
