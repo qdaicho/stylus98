@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from PySide6.QtCore import QIODevice, QObject, QSaveFile, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 REPOSITORY = "qdaicho/stylus98"
 ASSET = "stylus98-linux-x86_64"
 

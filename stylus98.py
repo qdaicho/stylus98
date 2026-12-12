@@ -4,11 +4,11 @@ import re
 import sys
 
 from PySide6.QtCore import QRect, Qt, QSettings, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPalette, QPen
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout,
     QGroupBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
-    QPushButton, QStyleFactory, QVBoxLayout, QWidget,
+    QPushButton, QProxyStyle, QScrollArea, QStyle, QVBoxLayout, QWidget,
 )
 from serial.tools.list_ports import comports
 
@@ -70,7 +70,7 @@ class Window(QMainWindow):
     def __init__(self, automatic=True):
         super().__init__()
         self.setWindowTitle("Stylus98")
-        self.resize(980, 790)
+        self.resize(1050, 820)
         self.settings = QSettings("Stylus98", "Stylus98")
         self.grbl = Grbl()
         self.mirror = Mirror()
@@ -79,17 +79,25 @@ class Window(QMainWindow):
         self.phone_present = False
         self.preview = Preview()
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=400)
-        self.log.setMaximumHeight(130)
+        self.log.setFont(QFont("Monospace", 10))
+        self.log.setMaximumHeight(145)
         root = QWidget()
         self.setCentralWidget(root)
         layout = QHBoxLayout(root)
-        left, right = QVBoxLayout(), QVBoxLayout()
-        layout.addLayout(left, 0)
+        sidebar = QWidget()
+        left, right = QVBoxLayout(sidebar), QVBoxLayout()
+        left.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(widgetResizable=True)
+        scroll.setWidget(sidebar)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        layout.addWidget(scroll)
         layout.addLayout(right, 1)
         self.make_serial(left)
         self.make_motion(left)
         self.make_tap(left)
         left.addStretch()
+        scroll.setMinimumWidth(sidebar.sizeHint().width() + 18)
         mirror_controls = QHBoxLayout()
         self.usb_label = QLabel()
         self.receiver = self.button("Start receiver", self.toggle_receiver)
@@ -102,6 +110,7 @@ class Window(QMainWindow):
         right.addLayout(mirror_controls)
         right.addWidget(self.auto)
         self.pairing = QLabel("iPhone Control Center → Screen Mirroring → Stylus98")
+        self.pairing.setWordWrap(True)
         right.addWidget(self.pairing)
         right.addWidget(self.preview, 1)
         right.addWidget(self.log)
@@ -145,7 +154,8 @@ class Window(QMainWindow):
         row.addWidget(self.button("Scan", self.scan_ports))
         form.addRow(row)
         self.position = QLabel()
-        self.position.setStyleSheet("background:#fff; border:1px inset #808080; padding:5px")
+        self.position.setFont(QFont("Monospace", 10))
+        self.position.setStyleSheet("color:#151515; background:#fff; border:1px inset #686868; padding:7px")
         form.addRow(self.position)
 
     def make_motion(self, layout):
@@ -232,7 +242,7 @@ class Window(QMainWindow):
         self.log.appendPlainText(text)
         pin = re.search(r'ENTER PIN\s*=\s*"([0-9]{4})"', text, re.IGNORECASE)
         if pin:
-            self.pairing.setText(f'Enter this AirPlay PIN on your iPhone: {pin[1]}')
+            self.pairing.setText(f"Enter this AirPlay PIN on your iPhone: {pin[1]}")
 
     def toggle_receiver(self):
         if self.mirror.running:
@@ -373,20 +383,48 @@ class Window(QMainWindow):
         event.accept()
 
 
+class ClassicStyle(QProxyStyle):
+    def styleHint(self, hint, option=None, widget=None, returnData=None):
+        if hint == QStyle.StyleHint.SH_EtchDisabledText:
+            return 0
+        return super().styleHint(hint, option, widget, returnData)
+
+
+def apply_classic_theme(app):
+    app.setStyle(ClassicStyle("Windows"))
+    app.setFont(QFont("Sans Serif", 11))
+    palette = QPalette()
+    colors = {
+        "Window": "#c0c0c0", "WindowText": "#161616",
+        "Button": "#c0c0c0", "ButtonText": "#161616",
+        "Base": "#ffffff", "AlternateBase": "#eeeeee", "Text": "#161616",
+        "Light": "#ffffff", "Midlight": "#e2e2e2", "Mid": "#999999",
+        "Dark": "#686868", "Shadow": "#2b2b2b",
+        "Highlight": "#000080", "HighlightedText": "#ffffff",
+        "ToolTipBase": "#ffffdd", "ToolTipText": "#161616",
+        "PlaceholderText": "#505050",
+    }
+    for role, color in colors.items():
+        palette.setColor(getattr(QPalette.ColorRole, role), QColor(color))
+    for role in ("WindowText", "ButtonText", "Text", "PlaceholderText"):
+        palette.setColor(QPalette.ColorGroup.Disabled, getattr(QPalette.ColorRole, role),
+                         QColor("#515151"))
+    app.setPalette(palette)
+    app.setStyleSheet("""
+        QPushButton { padding: 4px 8px; min-height: 21px; }
+        QGroupBox { font-weight: bold; margin-top: 7px; }
+        QGroupBox::title { subcontrol-origin: margin; left: 7px; padding: 0 2px; }
+        QCheckBox { spacing: 6px; padding: 2px 0; }
+    """)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-auto", action="store_true", help="Skip automatic receiver and update startup")
     parser.add_argument("--smoke", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     app = QApplication(sys.argv[:1])
-    app.setStyle(QStyleFactory.create("Windows"))
-    palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window, QColor("#c0c0c0"))
-    palette.setColor(QPalette.ColorRole.Button, QColor("#c0c0c0"))
-    palette.setColor(QPalette.ColorRole.Base, QColor("#ffffff"))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor("#000080"))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
-    app.setPalette(palette)
+    apply_classic_theme(app)
     window = Window(automatic=not (args.no_auto or args.smoke))
     window.show()
     if args.smoke:
