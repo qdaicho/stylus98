@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter, QPa
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout,
     QGroupBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
-    QPushButton, QProxyStyle, QScrollArea, QStyle, QVBoxLayout, QWidget,
+    QPushButton, QProxyStyle, QScrollArea, QSpinBox, QStyle, QVBoxLayout, QWidget,
 )
 from serial.tools.list_ports import comports
 
@@ -214,6 +214,10 @@ class Window(QMainWindow):
         form.addRow("Screen width (mm)", self.width_mm)
         form.addRow("Screen height (mm)", self.height_mm)
         form.addRow("Lift above glass (mm)", self.lift)
+        self.xy_feed = self.feed_control("xy_feed", 1000, 50, 3000)
+        self.z_feed = self.feed_control("z_feed", 600, 60, 1000)
+        form.addRow("XY travel (mm/min)", self.xy_feed)
+        form.addRow("Z clearance (mm/min)", self.z_feed)
         hint = QLabel("XY zero at bottom-left, +X right, +Y up.\nZ zero at touch, +Z away from glass.")
         form.addRow(hint)
         self.arm = QCheckBox("Phone secured, path clear, calibration verified")
@@ -232,6 +236,12 @@ class Window(QMainWindow):
     def number(self, key, default, low, high):
         field = QDoubleSpinBox(decimals=2, minimum=low, maximum=high)
         field.setValue(self.settings.value(key, default, float))
+        return field
+
+    def feed_control(self, key, default, low, high):
+        field = QSpinBox(minimum=low, maximum=high, singleStep=50)
+        field.setValue(self.settings.value(key, default, int))
+        field.valueChanged.connect(lambda value: self.settings.setValue(key, value))
         return field
 
     def calibration_changed(self, name, value):
@@ -365,7 +375,8 @@ class Window(QMainWindow):
 
     def jog(self, axis, direction):
         step = direction * float(self.step.currentText())
-        self.grbl.run(f"$J=G91 G21 {axis}{step:.3f} F{120 if axis == 'Z' else 300}")
+        feed = min(self.z_feed.value(), 300) if axis == "Z" else self.xy_feed.value()
+        self.grbl.run(f"$J=G91 G21 {axis}{step:.3f} F{feed}")
 
     def zero(self, axes):
         self.arm.setChecked(False)
@@ -426,7 +437,8 @@ class Window(QMainWindow):
                 return
         if not self.tap_blocker(target):
             self.grbl.run(*tap_commands(*target, self.width_mm.value(),
-                                        self.height_mm.value(), self.lift.value()))
+                                        self.height_mm.value(), self.lift.value(),
+                                        self.xy_feed.value(), self.z_feed.value()))
 
     def offer_update(self, version, url, asset):
         if self.updater.can_install(asset):

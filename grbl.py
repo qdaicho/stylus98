@@ -187,14 +187,17 @@ class Grbl(QObject):
         self.changed.emit()
 
 
-def tap_commands(x, y, width, height, lift):
+def tap_commands(x, y, width, height, lift, xy_feed=1000, z_feed=600):
     """Return a staged tap in the calibrated G54 frame, with no Z overtravel."""
     if not (0 < x < width and 0 < y < height and 0.5 <= lift <= 10):
         raise ValueError("Tap target or lift is outside the calibrated range")
+    if not (50 <= xy_feed <= 3000 and 60 <= z_feed <= 1000):
+        raise ValueError("Travel speed is outside the supported range")
     return (
         "M5",
-        f"G21 G90 G54 G1 Z{lift:.3f} F120", "G4 P0",
-        f"G21 G90 G54 G1 X{x:.3f} Y{y:.3f} F300", "G4 P0",
-        "G21 G90 G54 G1 Z0 F60", "G4 P0.12",
-        f"G21 G90 G54 G1 Z{lift:.3f} F120", "G4 P0",
+        f"G21 G90 G54 G1 Z{lift:.3f} F{z_feed}", "G4 P0",
+        f"G21 G90 G54 G1 X{x:.3f} Y{y:.3f} F{xy_feed}", "G4 P0",
+        f"G21 G90 G54 G1 Z0.350 F{z_feed}", "G4 P0",
+        "G21 G90 G54 G1 Z0 F120", "G4 P0.12",
+        f"G21 G90 G54 G1 Z{lift:.3f} F{z_feed}", "G4 P0",
     )
